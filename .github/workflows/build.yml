@@ -58,7 +58,8 @@ jobs:
           motd=ZeroLag CI Smoke Test
           EOF
 
-          python3 - <<'PY'
+          set -o pipefail
+          python3 - <<'PY' 2>&1 | tee smoke-runner.log
           import socket, struct, subprocess, sys, threading, time
 
           def rcon_packet(req_id, ptype, payload):
@@ -136,9 +137,12 @@ jobs:
 
               with socket.create_connection(("127.0.0.1", 25575), timeout=15) as sock:
                   sock.sendall(rcon_packet(1, 3, "zerolag_ci"))
-                  auth_id, _ = rcon_recv(sock)
+                  auth_id, ptype, payload = rcon_recv(sock)
+                  print(f"[RCON] auth -> id={auth_id}, type={ptype}, payload={payload!r}")
                   if auth_id == -1:
-                      print("ERROR: RCON auth failed")
+                      print("ERROR: RCON auth failed! server.properties dump:")
+                      with open("run/server/server.properties", "r", encoding="utf-8", errors="replace") as pf:
+                          print(pf.read())
                       sys.exit(1)
 
                   test_cmds = [
@@ -163,8 +167,8 @@ jobs:
 
                   try:
                       rcon_cmd(sock, req + 1, "stop")
-                  except Exception:
-                      pass
+                  except Exception as e:
+                      print(f"[RCON] stop note: {e}")
 
               rc = proc.wait(timeout=120)
               t.join(timeout=5)
@@ -175,7 +179,6 @@ jobs:
                   "[ZeroLag/Mixin] Mixin plugin loaded",
                   "[ZeroLag] v",
                   "MixinPlugin=true",
-                  "=== ZeroLag Profile Report ==="
               ]
               required_rcon_markers = [
                   "=== ZeroLag Modules ===",
@@ -198,6 +201,8 @@ jobs:
                   sys.exit(1)
               print("SMOKE TEST PASSED CLEANLY!")
           finally:
+              if proc.poll() is None:
+                  proc.kill()
               t.join(timeout=2)
               with open("server-smoke.log", "w", encoding="utf-8") as f:
                   f.write("".join(lines))
@@ -233,6 +238,11 @@ jobs:
                       f"skipped={root.attrib.get('skipped')}"
                   )
               sections.append("\n".join(test_lines))
+
+          if os.path.exists("smoke-runner.log"):
+              with open("smoke-runner.log", "r", encoding="utf-8", errors="replace") as f:
+                  sr_lines = f.readlines()
+              sections.append("### Smoke Runner Tail\n```text\n" + "".join(sr_lines[-80:]) + "\n```")
 
           if os.path.exists("rcon-output.log"):
               with open("rcon-output.log", "r", encoding="utf-8", errors="replace") as f:

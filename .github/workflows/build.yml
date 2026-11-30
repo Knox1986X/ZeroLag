@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  checks: write
 
 jobs:
   build:
@@ -31,7 +32,56 @@ jobs:
         run: chmod +x gradlew
 
       - name: Build mod and run JUnit tests
-        run: ./gradlew build --no-daemon --stacktrace
+        id: gradle_build
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew build --no-daemon --stacktrace --console=plain 2>&1 | tee gradle-build.log
+
+      - name: Publish failure diagnostics to Check Run
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          sha = os.environ["GITHUB_SHA"]
+          token = os.environ["GH_TOKEN"]
+
+          log_text = ""
+          if os.path.exists("gradle-build.log"):
+              with open("gradle-build.log", "r", encoding="utf-8", errors="replace") as f:
+                  lines = f.readlines()
+              log_text = "".join(lines[-350:])[-60000:]
+          else:
+              log_text = "gradle-build.log not created"
+
+          payload = {
+              "name": "gradle-diagnostics",
+              "head_sha": sha,
+              "status": "completed",
+              "conclusion": "failure",
+              "output": {
+                  "title": "Gradle build failure tail",
+                  "summary": "Last lines of gradle-build.log",
+                  "text": log_text
+              }
+          }
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/check-runs",
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json"
+              },
+              method="POST"
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              print("Published diagnostics check-run:", resp.status)
+          PY
 
       - name: Write build summary
         if: always()

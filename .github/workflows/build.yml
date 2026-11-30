@@ -69,62 +69,75 @@ jobs:
 
           lines = []
           ready_event = threading.Event()
-          stop_sent = threading.Event()
+          eof_event = threading.Event()
 
           def reader():
-              for line in proc.stdout:
-                  sys.stdout.write(line)
-                  sys.stdout.flush()
-                  lines.append(line)
-                  if "Done (" in line and not ready_event.is_set():
-                      ready_event.set()
+              try:
+                  for line in proc.stdout:
+                      sys.stdout.write(line)
+                      sys.stdout.flush()
+                      lines.append(line)
+                      if "Done (" in line and not ready_event.is_set():
+                          ready_event.set()
+              finally:
+                  eof_event.set()
 
           t = threading.Thread(target=reader, daemon=True)
           t.start()
 
-          if not ready_event.wait(timeout=240):
-              proc.kill()
-              print("ERROR: Server did not reach 'Done (' within 240s")
-              sys.exit(1)
+          try:
+              deadline = time.time() + 240
+              while not ready_event.is_set() and not eof_event.is_set():
+                  if time.time() >= deadline:
+                      proc.kill()
+                      print("ERROR: Server did not reach 'Done (' within 240s")
+                      sys.exit(1)
+                  time.sleep(0.25)
 
-          time.sleep(1.0)
-          for command in ["zerolag modules", "zerolag status", "zerolag profile 2"]:
-              proc.stdin.write(command + "\n")
+              if not ready_event.is_set():
+                  rc_early = proc.wait(timeout=15)
+                  print(f"ERROR: Server exited early with rc={rc_early} before reaching 'Done ('")
+                  sys.exit(1)
+
+              time.sleep(1.0)
+              for command in ["zerolag modules", "zerolag status", "zerolag profile 2"]:
+                  proc.stdin.write(command + "\n")
+                  proc.stdin.flush()
+                  time.sleep(0.5)
+
+              time.sleep(3.5)
+              proc.stdin.write("stop\n")
               proc.stdin.flush()
-              time.sleep(0.5)
 
-          time.sleep(3.5)
-          proc.stdin.write("stop\n")
-          proc.stdin.flush()
-          stop_sent.set()
+              rc = proc.wait(timeout=120)
+              t.join(timeout=5)
+              full_log = "".join(lines)
 
-          rc = proc.wait(timeout=120)
-          t.join(timeout=5)
-          full_log = "".join(lines)
-          with open("server-smoke.log", "w", encoding="utf-8") as f:
-              f.write(full_log)
+              required_markers = [
+                  "[ZeroLag/Mixin] Mixin plugin loaded",
+                  "[ZeroLag] v",
+                  "MixinPlugin=true",
+                  "=== ZeroLag Modules ===",
+                  "=== ZeroLag v",
+                  "=== ZeroLag Profile Report ==="
+              ]
+              forbidden_markers = [
+                  "MixinApplyError",
+                  "InvalidMixinException",
+                  "InjectionError",
+                  "Critical injection failure"
+              ]
+              missing = [m for m in required_markers if m not in full_log]
+              forbidden = [m for m in forbidden_markers if m in full_log]
 
-          required_markers = [
-              "[ZeroLag/Mixin] Mixin plugin loaded",
-              "[ZeroLag] v",
-              "MixinPlugin=true",
-              "=== ZeroLag Modules ===",
-              "=== ZeroLag v",
-              "=== ZeroLag Profile Report ==="
-          ]
-          forbidden_markers = [
-              "MixinApplyError",
-              "InvalidMixinException",
-              "InjectionError",
-              "Critical injection failure"
-          ]
-          missing = [m for m in required_markers if m not in full_log]
-          forbidden = [m for m in forbidden_markers if m in full_log]
-
-          if rc != 0 or missing or forbidden:
-              print(f"SMOKE TEST FAILED: rc={rc}, missing={missing}, forbidden={forbidden}")
-              sys.exit(1)
-          print("SMOKE TEST PASSED CLEANLY!")
+              if rc != 0 or missing or forbidden:
+                  print(f"SMOKE TEST FAILED: rc={rc}, missing={missing}, forbidden={forbidden}")
+                  sys.exit(1)
+              print("SMOKE TEST PASSED CLEANLY!")
+          finally:
+              t.join(timeout=2)
+              with open("server-smoke.log", "w", encoding="utf-8") as f:
+                  f.write("".join(lines))
           PY
 
       - name: Publish CI report to Check Run
@@ -158,14 +171,18 @@ jobs:
 
           if os.path.exists("server-smoke.log"):
               with open("server-smoke.log", "r", encoding="utf-8", errors="replace") as f:
+                  all_lines = f.readlines()
+              if smoke_ok:
                   s_lines = [
-                      ln for ln in f
+                      ln for ln in all_lines
                       if any(k in ln for k in (
                           "ZeroLag", "Done (", "Performance:", "Mixin:", "Compat Mods:",
                           "Modules:", "Saved work", "Window:", "MSPT", " - ", "Stopping server"
                       ))
                   ]
-              sections.append("### Live Server Smoke Log\n```text\n" + "".join(s_lines[-120:]) + "\n```")
+                  sections.append("### Live Server Smoke Log\n```text\n" + "".join(s_lines[-120:]) + "\n```")
+              else:
+                  sections.append("### Live Server Smoke Failure Tail\n```text\n" + "".join(all_lines[-260:]) + "\n```")
           elif not build_ok and os.path.exists("gradle-build.log"):
               with open("gradle-build.log", "r", encoding="utf-8", errors="replace") as f:
                   lines = f.readlines()

@@ -1,0 +1,58 @@
+{
+  "required": true,
+  "minVersion": "0.8.5",
+  "package": "com.zerolag.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "com.zerolag.mixin.ZeroLagMixinPlugin",
+  "mixins": [
+    "core.MinecraftServerMixin",
+    "redstone.RedStoneWireBlockMixin",
+    "redstone.CollectingNeighborUpdaterMixin",
+    "hoppers.ServerLevelHopperMixin",
+    "hoppers.BlockEntityHopperMixin",
+    "hoppers.LevelHopperMixin",
+    "hoppers.HopperBlockEntityMixin",
+    "ai.MobAiMixin",
+    "ai.LivingEntityCollisionMixin",
+    "ai.PathNavigationRegionMixin",
+    "ai.PathNavigationMixin",
+    "memory.MthMixin",
+    "memory.LivingEntityEquipmentMixin",
+    "memory.EntitySectionStorageMixin",
+    "chunks.LightEngineMixin",
+    "chunks.ThreadedLevelLightEngineMixin",
+    "chunks.ChunkMapMixin",
+    "chunks.PlayerChunkSenderMixin",
+    "network.VarIntMixin",
+    "network.ServerEntityMixin",
+    "network.ChunkMapTrackedEntityMixin",
+    "network.ClientboundLevelChunkPacketDataMixin"
+  ],
+  "client": [
+    "core.MinecraftClientMixin",
+    "culling.LevelRendererCullingMixin",
+    "culling.EntityRenderDispatcherMixin",
+    "culling.BlockEntityRenderDispatcherMixin",
+    "culling.ParticleEngineMixin",
+    "render.LevelRendererRenderMixin",
+    "render.SectionRenderDispatcherMixin",
+    "render.StringSplitterMixin",
+    "render.FontRenderMixin",
+    "render.GuiGraphicsBatchMixin",
+    "render.ChatComponentBatchMixin",
+    "render.PlayerTabOverlayBatchMixin",
+    "render.GuiHudBatchMixin",
+    "fastboot.FilePackResourcesSharedZipMixin",
+    "fastboot.MultiPackResourceManagerMixin",
+    "fastboot.ModelBakeryMixin",
+    "fastboot.ModelBakerImplMixin",
+    "fastboot.RecipeManagerMixin",
+    "fastboot.ClientRecipeBookMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  },
+  "overwrites": {
+    "requireAnnotations": true
+  }
+}

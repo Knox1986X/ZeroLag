@@ -150,7 +150,11 @@ jobs:
                       "zerolag status",
                       "setblock 0 5 0 minecraft:redstone_block",
                       "setblock 1 5 0 minecraft:redstone_wire",
+                      "setblock 2 6 0 minecraft:chest",
                       "setblock 2 5 0 minecraft:hopper",
+                      "setblock 2 4 0 minecraft:chest",
+                      "summon minecraft:zombie 5 5 5",
+                      "summon minecraft:villager 10 5 5",
                       "zerolag profile 2",
                   ]
                   req = 10

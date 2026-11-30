@@ -80,7 +80,7 @@ public abstract class EntitySectionStorageMixin<T extends EntityAccess> {
         int totalSections = this.sections.size();
         if (totalSections == 0) {
             ZeroLagMetrics.recordAllocationSaved();
-            cir.setReturnValue(LongSet.of());
+            cir.setReturnValue(new LongOpenHashSet(4));
             return;
         }
         LongOpenHashSet result = new LongOpenHashSet(Math.max(16, totalSections >>> 1));

@@ -19,8 +19,8 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.entity.BeaconBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
-import net.minecraft.world.level.block.entity.EndGatewayBlockEntity;
-import net.minecraft.world.level.block.entity.EndPortalBlockEntity;
+import net.minecraft.world.level.block.entity.TheEndGatewayBlockEntity;
+import net.minecraft.world.level.block.entity.TheEndPortalBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -267,8 +267,8 @@ public final class ZeroLagOcclusionCuller {
             return true;
         }
         if (blockEntity instanceof BeaconBlockEntity
-                || blockEntity instanceof EndGatewayBlockEntity
-                || blockEntity instanceof EndPortalBlockEntity) {
+                || blockEntity instanceof TheEndGatewayBlockEntity
+                || blockEntity instanceof TheEndPortalBlockEntity) {
             return true;
         }
         if (renderer != null) {

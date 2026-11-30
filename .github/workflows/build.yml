@@ -38,35 +38,151 @@ jobs:
           set -o pipefail
           ./gradlew build --no-daemon --stacktrace --console=plain 2>&1 | tee gradle-build.log
 
-      - name: Publish failure diagnostics to Check Run
-        if: failure()
+      - name: Run live NeoForge 1.21.1 server smoke test
+        id: server_smoke
+        shell: bash
+        run: |
+          mkdir -p run/server
+          printf "eula=true\n" > run/server/eula.txt
+          cat <<'EOF' > run/server/server.properties
+          level-type=minecraft\:flat
+          spawn-protection=0
+          view-distance=4
+          simulation-distance=4
+          online-mode=false
+          max-tick-time=120000
+          motd=ZeroLag CI Smoke Test
+          EOF
+
+          python3 - <<'PY'
+          import os, subprocess, sys, threading, time
+
+          cmd = ["./gradlew", "runServer", "--no-daemon", "--console=plain"]
+          proc = subprocess.Popen(
+              cmd,
+              stdin=subprocess.PIPE,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.STDOUT,
+              text=True,
+              bufsize=1
+          )
+
+          lines = []
+          ready_event = threading.Event()
+          stop_sent = threading.Event()
+
+          def reader():
+              for line in proc.stdout:
+                  sys.stdout.write(line)
+                  sys.stdout.flush()
+                  lines.append(line)
+                  if "Done (" in line and not ready_event.is_set():
+                      ready_event.set()
+
+          t = threading.Thread(target=reader, daemon=True)
+          t.start()
+
+          if not ready_event.wait(timeout=240):
+              proc.kill()
+              print("ERROR: Server did not reach 'Done (' within 240s")
+              sys.exit(1)
+
+          time.sleep(1.0)
+          for command in ["zerolag modules", "zerolag status", "zerolag profile 2"]:
+              proc.stdin.write(command + "\n")
+              proc.stdin.flush()
+              time.sleep(0.5)
+
+          time.sleep(3.5)
+          proc.stdin.write("stop\n")
+          proc.stdin.flush()
+          stop_sent.set()
+
+          rc = proc.wait(timeout=120)
+          t.join(timeout=5)
+          full_log = "".join(lines)
+          with open("server-smoke.log", "w", encoding="utf-8") as f:
+              f.write(full_log)
+
+          required_markers = [
+              "[ZeroLag/Mixin] Mixin plugin loaded",
+              "[ZeroLag] v",
+              "MixinPlugin=true",
+              "=== ZeroLag Modules ===",
+              "=== ZeroLag v",
+              "=== ZeroLag Profile Report ==="
+          ]
+          forbidden_markers = [
+              "MixinApplyError",
+              "InvalidMixinException",
+              "InjectionError",
+              "Critical injection failure"
+          ]
+          missing = [m for m in required_markers if m not in full_log]
+          forbidden = [m for m in forbidden_markers if m in full_log]
+
+          if rc != 0 or missing or forbidden:
+              print(f"SMOKE TEST FAILED: rc={rc}, missing={missing}, forbidden={forbidden}")
+              sys.exit(1)
+          print("SMOKE TEST PASSED CLEANLY!")
+          PY
+
+      - name: Publish CI report to Check Run
+        if: always()
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_OUTCOME: ${{ steps.gradle_build.outcome }}
+          SMOKE_OUTCOME: ${{ steps.server_smoke.outcome }}
         run: |
           python3 - <<'PY'
-          import json, os, urllib.request
+          import glob, json, os, urllib.request, xml.etree.ElementTree as ET
 
           repo = os.environ["GITHUB_REPOSITORY"]
           sha = os.environ["GITHUB_SHA"]
           token = os.environ["GH_TOKEN"]
+          build_ok = os.environ.get("BUILD_OUTCOME") == "success"
+          smoke_ok = os.environ.get("SMOKE_OUTCOME") == "success"
 
-          log_text = ""
-          if os.path.exists("gradle-build.log"):
+          sections = []
+          xml_files = sorted(glob.glob("build/test-results/test/TEST-*.xml"))
+          if xml_files:
+              test_lines = ["### JUnit 5 Results"]
+              for path in xml_files:
+                  root = ET.parse(path).getroot()
+                  test_lines.append(
+                      f"- `{root.attrib.get('name')}`: tests={root.attrib.get('tests')}, "
+                      f"failures={root.attrib.get('failures')}, errors={root.attrib.get('errors')}, "
+                      f"skipped={root.attrib.get('skipped')}"
+                  )
+              sections.append("\n".join(test_lines))
+
+          if os.path.exists("server-smoke.log"):
+              with open("server-smoke.log", "r", encoding="utf-8", errors="replace") as f:
+                  s_lines = [
+                      ln for ln in f
+                      if any(k in ln for k in (
+                          "ZeroLag", "Done (", "Performance:", "Mixin:", "Compat Mods:",
+                          "Modules:", "Saved work", "Window:", "MSPT", " - ", "Stopping server"
+                      ))
+                  ]
+              sections.append("### Live Server Smoke Log\n```text\n" + "".join(s_lines[-120:]) + "\n```")
+          elif not build_ok and os.path.exists("gradle-build.log"):
               with open("gradle-build.log", "r", encoding="utf-8", errors="replace") as f:
                   lines = f.readlines()
-              log_text = "".join(lines[-350:])[-60000:]
-          else:
-              log_text = "gradle-build.log not created"
+              sections.append("### Gradle Failure Tail\n```text\n" + "".join(lines[-300:]) + "\n```")
+
+          text = "\n\n".join(sections)[-60000:] if sections else "No diagnostics captured."
+          conclusion = "success" if (build_ok and smoke_ok) else "failure"
 
           payload = {
-              "name": "gradle-diagnostics",
+              "name": "ci-diagnostics",
               "head_sha": sha,
               "status": "completed",
-              "conclusion": "failure",
+              "conclusion": conclusion,
               "output": {
-                  "title": "Gradle build failure tail",
-                  "summary": "Last lines of gradle-build.log",
-                  "text": log_text
+                  "title": f"Build={os.environ.get('BUILD_OUTCOME')} | ServerSmoke={os.environ.get('SMOKE_OUTCOME')}",
+                  "summary": "JUnit 5 results and live NeoForge 1.21.1 server smoke test log",
+                  "text": text
               }
           }
           req = urllib.request.Request(
@@ -80,7 +196,7 @@ jobs:
               method="POST"
           )
           with urllib.request.urlopen(req, timeout=30) as resp:
-              print("Published diagnostics check-run:", resp.status)
+              print("Published ci-diagnostics check-run:", resp.status)
           PY
 
       - name: Write build summary

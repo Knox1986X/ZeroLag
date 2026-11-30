@@ -46,21 +46,52 @@ jobs:
           printf "eula=true\n" > run/server/eula.txt
           cat <<'EOF' > run/server/server.properties
           level-type=minecraft\:flat
+          generator-settings={"biome"\:"minecraft\:plains","layers"\:[{"block"\:"minecraft\:bedrock","height"\:1},{"block"\:"minecraft\:stone","height"\:2},{"block"\:"minecraft\:grass_block","height"\:1}]}
           spawn-protection=0
           view-distance=4
           simulation-distance=4
           online-mode=false
           max-tick-time=120000
+          enable-rcon=true
+          rcon.port=25575
+          rcon.password=zerolag_ci
           motd=ZeroLag CI Smoke Test
           EOF
 
           python3 - <<'PY'
-          import os, subprocess, sys, threading, time
+          import socket, struct, subprocess, sys, threading, time
+
+          def rcon_packet(req_id, ptype, payload):
+              data = payload.encode("utf-8") + b"\x00\x00"
+              return struct.pack("<iii", 8 + len(data), req_id, ptype) + data
+
+          def rcon_recv(sock):
+              raw_len = b""
+              while len(raw_len) < 4:
+                  chunk = sock.recv(4 - len(raw_len))
+                  if not chunk:
+                      raise EOFError("RCON closed")
+                  raw_len += chunk
+              length = struct.unpack("<i", raw_len)[0]
+              body = b""
+              while len(body) < length:
+                  chunk = sock.recv(length - len(body))
+                  if not chunk:
+                      raise EOFError("RCON body truncated")
+                  body += chunk
+              req_id, ptype = struct.unpack("<ii", body[:8])
+              payload = body[8:-2].decode("utf-8", errors="replace")
+              return req_id, ptype, payload
+
+          def rcon_cmd(sock, req_id, cmd):
+              sock.sendall(rcon_packet(req_id, 2, cmd))
+              rid, _, resp = rcon_recv(sock)
+              return rid, resp
 
           cmd = ["./gradlew", "runServer", "--no-daemon", "--console=plain"]
           proc = subprocess.Popen(
               cmd,
-              stdin=subprocess.PIPE,
+              stdin=subprocess.DEVNULL,
               stdout=subprocess.PIPE,
               stderr=subprocess.STDOUT,
               text=True,
@@ -69,6 +100,7 @@ jobs:
 
           lines = []
           ready_event = threading.Event()
+          rcon_ready = threading.Event()
           eof_event = threading.Event()
 
           def reader():
@@ -79,47 +111,77 @@ jobs:
                       lines.append(line)
                       if "Done (" in line and not ready_event.is_set():
                           ready_event.set()
+                      if "RCON running on" in line and not rcon_ready.is_set():
+                          rcon_ready.set()
               finally:
                   eof_event.set()
 
           t = threading.Thread(target=reader, daemon=True)
           t.start()
 
+          rcon_outputs = []
           try:
               deadline = time.time() + 240
-              while not ready_event.is_set() and not eof_event.is_set():
+              while not (ready_event.is_set() and rcon_ready.is_set()) and not eof_event.is_set():
                   if time.time() >= deadline:
                       proc.kill()
-                      print("ERROR: Server did not reach 'Done (' within 240s")
+                      print("ERROR: Server/RCON did not become ready within 240s")
                       sys.exit(1)
                   time.sleep(0.25)
 
-              if not ready_event.is_set():
+              if not (ready_event.is_set() and rcon_ready.is_set()):
                   rc_early = proc.wait(timeout=15)
-                  print(f"ERROR: Server exited early with rc={rc_early} before reaching 'Done ('")
+                  print(f"ERROR: Server exited early with rc={rc_early}")
                   sys.exit(1)
 
-              time.sleep(1.0)
-              for command in ["zerolag modules", "zerolag status", "zerolag profile 2"]:
-                  proc.stdin.write(command + "\n")
-                  proc.stdin.flush()
-                  time.sleep(0.5)
+              with socket.create_connection(("127.0.0.1", 25575), timeout=15) as sock:
+                  sock.sendall(rcon_packet(1, 3, "zerolag_ci"))
+                  auth_id, _ = rcon_recv(sock)
+                  if auth_id == -1:
+                      print("ERROR: RCON auth failed")
+                      sys.exit(1)
 
-              time.sleep(3.5)
-              proc.stdin.write("stop\n")
-              proc.stdin.flush()
+                  test_cmds = [
+                      "zerolag modules",
+                      "zerolag status",
+                      "setblock 0 5 0 minecraft:redstone_block",
+                      "setblock 1 5 0 minecraft:redstone_wire",
+                      "setblock 2 5 0 minecraft:hopper",
+                      "zerolag profile 2",
+                  ]
+                  req = 10
+                  for c in test_cmds:
+                      _, out = rcon_cmd(sock, req, c)
+                      req += 1
+                      rcon_outputs.append(f"$ {c}\n{out.strip()}\n")
+                      print(f"[RCON] > {c}\n{out.strip()}")
+
+                  time.sleep(3.5)
+                  _, out = rcon_cmd(sock, req, "zerolag status")
+                  rcon_outputs.append(f"$ zerolag status (after ticks)\n{out.strip()}\n")
+                  print(f"[RCON] > zerolag status (after ticks)\n{out.strip()}")
+
+                  try:
+                      rcon_cmd(sock, req + 1, "stop")
+                  except Exception:
+                      pass
 
               rc = proc.wait(timeout=120)
               t.join(timeout=5)
               full_log = "".join(lines)
+              rcon_joined = "\n".join(rcon_outputs)
 
-              required_markers = [
+              required_log_markers = [
                   "[ZeroLag/Mixin] Mixin plugin loaded",
                   "[ZeroLag] v",
                   "MixinPlugin=true",
+                  "=== ZeroLag Profile Report ==="
+              ]
+              required_rcon_markers = [
                   "=== ZeroLag Modules ===",
                   "=== ZeroLag v",
-                  "=== ZeroLag Profile Report ==="
+                  "redstone",
+                  "hopper"
               ]
               forbidden_markers = [
                   "MixinApplyError",
@@ -127,17 +189,20 @@ jobs:
                   "InjectionError",
                   "Critical injection failure"
               ]
-              missing = [m for m in required_markers if m not in full_log]
+              missing_log = [m for m in required_log_markers if m not in full_log]
+              missing_rcon = [m for m in required_rcon_markers if m not in rcon_joined]
               forbidden = [m for m in forbidden_markers if m in full_log]
 
-              if rc != 0 or missing or forbidden:
-                  print(f"SMOKE TEST FAILED: rc={rc}, missing={missing}, forbidden={forbidden}")
+              if rc != 0 or missing_log or missing_rcon or forbidden:
+                  print(f"SMOKE TEST FAILED: rc={rc}, missing_log={missing_log}, missing_rcon={missing_rcon}, forbidden={forbidden}")
                   sys.exit(1)
               print("SMOKE TEST PASSED CLEANLY!")
           finally:
               t.join(timeout=2)
               with open("server-smoke.log", "w", encoding="utf-8") as f:
                   f.write("".join(lines))
+              with open("rcon-output.log", "w", encoding="utf-8") as f:
+                  f.write("\n".join(rcon_outputs))
           PY
 
       - name: Publish CI report to Check Run
@@ -168,6 +233,12 @@ jobs:
                       f"skipped={root.attrib.get('skipped')}"
                   )
               sections.append("\n".join(test_lines))
+
+          if os.path.exists("rcon-output.log"):
+              with open("rcon-output.log", "r", encoding="utf-8", errors="replace") as f:
+                  rcon_txt = f.read().strip()
+              if rcon_txt:
+                  sections.append("### RCON Command Verification\n```text\n" + rcon_txt + "\n```")
 
           if os.path.exists("server-smoke.log"):
               with open("server-smoke.log", "r", encoding="utf-8", errors="replace") as f:
